@@ -1,0 +1,115 @@
+// Copyright (C) 2026 Elad Sertshuk. AGPL-3.0, source and license: https://github.com/eladser/onegig
+namespace onegig
+
+struct Scan { err: u64, at: u64, depth: u64, containers: u64, maxd: u64, count: u64, saved: u64, first: u64 }
+
+// Pads with spaces to whole blocks, then scans `step` bytes per call like the page does with its chunks.
+priv fn scan(text: [u8], step: u64) -> Scan {
+    let d = std.bytes.Bytes.with_capacity(text.len + 64)
+    d.push_bytes(text)
+    d.resize((text.len + 63) / 64 * 64, 32u8)
+    let st: [u64; 16] = [0u64; 16]
+    let stack: [u64; 40] = [0u64; 40]
+    let log: [u64; 64] = [0u64; 64]
+    let big: [u64; 10] = [0u64; 10]
+    let err: u64 = 0
+    let p: u64 = 0
+    while p < d.len() && err == 0 {
+        let end: u64 = if p + step < d.len() { p + step } else { d.len() }
+        err = index(d.view_range(p, end), p, mut st, mut stack, mut log, mut big)
+        p = end
+    }
+    Scan { err: err, at: st[7], depth: st[2], containers: st[3], maxd: st[4], count: st[8], saved: st[5], first: log[0] }
+}
+
+test "brackets, commas and quotes inside strings are text" {
+    let s = scan(b"{\"a\":\"x,]}{\\\",[\",\"b\":[1,2,{}]}", 64)
+    assert s.err == 0
+    assert s.depth == 0
+    assert s.containers == 3
+    assert s.maxd == 3
+    assert s.count == 1
+}
+
+test "json lines count records, scalars too" {
+    let s = scan(b"{\"id\":1}\n[2,3]\n\"four, five\"\n6\ntrue\n", 64)
+    assert s.err == 0
+    assert s.count == 5
+}
+
+test "an escape that starts in one block ends in the next" {
+    let d = std.bytes.Bytes.zeroed(0)
+    d.push_bytes(b"[\"")
+    d.resize(63, 120u8)
+    d.push_bytes(b"\\\",[\",1]")
+    let s = scan(d.view_range(0, d.len()), 64)
+    assert s.err == 0
+    assert s.depth == 0
+    assert s.containers == 1
+}
+
+test "one call or one call per block, same result" {
+    let d = std.bytes.Bytes.zeroed(0)
+    d.push_bytes(b"[")
+    for _ in 0..40 { d.push_bytes(b"{\"k\":[1,\"a\\\\\",\"b,\\\"]\"]},\n") }
+    d.push_bytes(b"0]")
+    let whole = scan(d.view_range(0, d.len()), 1048576)
+    let parts = scan(d.view_range(0, d.len()), 64)
+    assert whole.err == 0
+    assert whole.containers == 81
+    assert whole.count == parts.count
+    assert whole.containers == parts.containers
+    assert whole.maxd == parts.maxd
+    assert parts.depth == 0
+}
+
+test "errors carry their position" {
+    let wrong = scan(b"{\"a\":[1,2}", 64)
+    assert wrong.err == ERR_CLOSE
+    assert wrong.at == 9
+    let extra = scan(b"{} ]", 64)
+    assert extra.err == ERR_CLOSE
+    assert extra.at == 3
+    let comma = scan(b"{\"a\":1},{}", 64)
+    assert comma.err == ERR_COMMA
+    assert comma.at == 7
+    // The stack in scan() has room for 8 levels.
+    let deep = scan(b"[[[[[[[[[1]]]]]]]]]", 64)
+    assert deep.err == ERR_DEEP
+    assert deep.at == 8
+}
+
+test "long lines get a saved position about every 64 KB" {
+    let d = std.bytes.Bytes.zeroed(0)
+    for _ in 0..30000 { d.push_bytes(b"{\"n\":12}\n") }
+    let s = scan(d.view_range(0, d.len()), 4096)
+    assert s.err == 0
+    assert s.count == 30000
+    assert s.saved == 4
+    assert s.first >= SAVE_EVERY
+    assert s.first < SAVE_EVERY + 64
+    assert s.first % 9 == 0
+}
+
+test "find: every place in the block, and the tail" {
+    let hits: [u64; 4] = [0u64; 4]
+    for i in 0..70 {
+        let d = std.bytes.Bytes.zeroed(0)
+        d.resize(i, 46u8)
+        d.push_bytes(b"needle")
+        assert og_find(d.view_range(0, d.len()), b"needle", 0u32, 1000u64, mut hits, 0u64) == 1
+        assert hits[0] == 1000 + i
+    }
+}
+
+test "find: folding, near misses and a full hit list" {
+    let hits: [u64; 2] = [0u64; 2]
+    let text = b"Crushed crushed CRUSHED crusted crushe"
+    assert og_find(text, b"crushed", 0u32, 0u64, mut hits, 0u64) == 1
+    assert hits[0] == 8
+    assert og_find(text, b"crushed", 1u32, 0u64, mut hits, 0u64) == 3
+    assert hits[0] == 0
+    assert hits[1] == 8
+    assert og_find(b"abc", b"abcd", 0u32, 0u64, mut hits, 0u64) == 0
+    assert og_find(b"abc", b"", 0u32, 0u64, mut hits, 0u64) == 0
+}
