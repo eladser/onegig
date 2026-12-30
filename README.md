@@ -53,19 +53,21 @@ The same reader in C, compiled the same way, ran at the same speed.
 
 ## Working on it
 
-```
-npm start    # http://localhost:4700
-npm test     # needs Chrome
-```
-
-Testing the Blood code and rebuilding `web/onegig.wasm` takes Docker:
+Build the Blood part first. It takes Docker, runs the kernel tests and writes `web/onegig.wasm`:
 
 ```
 docker build -t onegig-kernel kernel
 docker run --rm -v "$PWD/kernel:/src:ro" -v "$PWD/web:/out" onegig-kernel
 ```
 
-CI does the same on every push and checks that the result matches the committed file.
+Then:
+
+```
+npm start    # http://localhost:4700
+npm test     # needs Chrome
+```
+
+CI builds it the same way on every push, and the live site runs that build.
 
 ## License
 
