@@ -1,7 +1,9 @@
 Package {
     name: "onegig"
+    toolchain: "0.0.26"
     entry: "onegig.root"
     caps: []
     test_caps: []
+    // The og_ functions the page calls. No C code is linked.
     ffi: Ffi { symbols: ["og_*"] }
 }

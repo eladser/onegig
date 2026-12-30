@@ -58,14 +58,14 @@ npm start    # http://localhost:4700
 npm test     # needs Chrome
 ```
 
-Rebuilding `web/onegig.wasm` takes Docker:
+Testing the Blood code and rebuilding `web/onegig.wasm` takes Docker:
 
 ```
 docker build -t onegig-kernel kernel
 docker run --rm -v "$PWD/kernel:/src:ro" -v "$PWD/web:/out" onegig-kernel
 ```
 
-CI rebuilds it on every push and checks that it matches the committed file.
+CI does the same on every push and checks that the result matches the committed file.
 
 ## License
 
