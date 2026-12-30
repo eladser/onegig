@@ -1,0 +1,266 @@
+// Copyright (C) 2026 Elad Sertshuk. AGPL-3.0, source and license: https://github.com/eladser/onegig
+namespace onegig
+
+// Everything lives in slices the page allocates, so a scan can stop and resume at any 64-byte block.
+//
+// st:    0 in-string mask, 1 escape carry, 2 depth, 3 containers, 4 max depth, 5 log rows,
+//        6 big rows, 7 error position, 8 count, 9 last saved position, 10 top-level scalar carry
+// stack: 5 words per depth: start, parent count, parent last saved position, log rows at open, opener byte
+// log:   2 words: position | depth << 48, child index
+// big:   5 words: start, end, commas, depth | first log row << 16, end log row
+
+const SAVE_EVERY: u64 = 65536
+const BIG: u64 = 1048576
+
+const ERR_CLOSE: u64 = 1
+const ERR_COMMA: u64 = 2
+const ERR_DEEP: u64 = 3
+
+@inline(always) @overflow(wrap)
+priv fn prefix_xor(x0: u64) -> u64 {
+    let x: u64 = x0
+    x = x ^ (x << 1)
+    x = x ^ (x << 2)
+    x = x ^ (x << 4)
+    x = x ^ (x << 8)
+    x = x ^ (x << 16)
+    x ^ (x << 32)
+}
+
+@inline(always)
+priv fn join(a: u32, b: u32, c: u32, d: u32) -> u64 {
+    a.to_u64() | (b.to_u64() << 16) | (c.to_u64() << 32) | (d.to_u64() << 48)
+}
+
+@inline(always)
+priv fn eq64(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>, d: simd<u8, 16>, v: simd<u8, 16>) -> u64 {
+    join((a == v).bitmask(), (b == v).bitmask(), (c == v).bitmask(), (d == v).bitmask())
+}
+
+@inline(always)
+priv fn gt64(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>, d: simd<u8, 16>, v: simd<u8, 16>) -> u64 {
+    join((a > v).bitmask(), (b > v).bitmask(), (c > v).bitmask(), (d > v).bitmask())
+}
+
+/// Scans one chunk. Its length must be a multiple of 64; pad the last one with spaces.
+/// Returns 0, or an ERR_ code with the position in st[7].
+@overflow(wrap)
+@export("og_index")
+pub fn og_index(data: [u8], base: u64, mut st: [u64], mut stack: [u64], mut log: [u64], mut big: [u64]) -> u64 {
+    let vq = std.simd.u8x16.splat(34u8)
+    let vb = std.simd.u8x16.splat(92u8)
+    let vo = std.simd.u8x16.splat(123u8)
+    let vc = std.simd.u8x16.splat(125u8)
+    let vm = std.simd.u8x16.splat(44u8)
+    let v20 = std.simd.u8x16.splat(32u8)
+    let odd: u64 = 0xAAAA_AAAA_AAAA_AAAAu64
+    let instr: u64 = st[0]
+    let esc: u64 = st[1]
+    let depth: u64 = st[2]
+    let containers: u64 = st[3]
+    let maxd: u64 = st[4]
+    let nlog: u64 = st[5]
+    let nbig: u64 = st[6]
+    let count: u64 = st[8]
+    let saved: u64 = st[9]
+    let run: u64 = st[10]
+    let err: u64 = 0
+    let p: u64 = 0
+    while p + 64 <= data.len && err == 0 {
+        let a = std.simd.u8x16.load(data, p)
+        let b = std.simd.u8x16.load(data, p + 16)
+        let c = std.simd.u8x16.load(data, p + 32)
+        let d = std.simd.u8x16.load(data, p + 48)
+        let bs: u64 = eq64(a, b, c, d, vb)
+        let q: u64 = eq64(a, b, c, d, vq)
+        if (bs | esc) != 0 {
+            let pot: u64 = bs & ~esc
+            let codes: u64 = (((pot << 1) | odd) - pot) ^ odd
+            q = q & ~(codes ^ (bs | esc))
+            esc = (codes & bs) >> 63
+        }
+        let s: u64 = prefix_xor(q) ^ instr
+        instr = 0u64 - (s >> 63)
+        let op: u64 = eq64(a | v20, b | v20, c | v20, d | v20, vo) & ~s
+        let cl: u64 = eq64(a | v20, b | v20, c | v20, d | v20, vc) & ~s
+        let cm: u64 = eq64(a, b, c, d, vm) & ~s
+        let here: u64 = base + p
+        let m: u64 = op | cl
+        containers += op.popcount()
+
+        // Top level has no commas (one value, or JSON lines), so its scalars are counted by where they start.
+        let starts: u64 = 0
+        if depth == 0 || cl != 0 {
+            let solid: u64 = (gt64(a, b, c, d, v20) | s | q) & ~(op | cl | cm)
+            starts = solid & ~((solid << 1) | run)
+            run = solid >> 63
+        }
+
+        let todo: u64 = ~0u64
+        loop {
+            let bit: u64 = m & (0u64 - m)
+            let seg: u64 = if m == 0 { todo } else { todo & (bit - 1) }
+            let commas: u64 = cm & seg
+            if depth == 0 {
+                if commas != 0 {
+                    count += (starts & seg & ((commas & (0u64 - commas)) - 1)).popcount()
+                    err = ERR_COMMA
+                    st[7] = here + commas.trailing_zeros()
+                    break
+                }
+                let s0: u64 = starts & seg
+                if s0 != 0 {
+                    let at: u64 = here + s0.trailing_zeros()
+                    if at - saved >= SAVE_EVERY && (nlog + 1) * 2 <= log.len {
+                        log[nlog * 2] = at
+                        log[nlog * 2 + 1] = count
+                        nlog += 1
+                        saved = at
+                    }
+                    count += s0.popcount()
+                }
+            } else if commas != 0 {
+                let at: u64 = here + commas.trailing_zeros() + 1
+                if at - saved >= SAVE_EVERY && (nlog + 1) * 2 <= log.len {
+                    log[nlog * 2] = at | (depth << 48)
+                    log[nlog * 2 + 1] = count + 1
+                    nlog += 1
+                    saved = at
+                }
+                count += commas.popcount()
+            }
+            if m == 0 { break }
+            let i: u64 = bit.trailing_zeros()
+            let pos: u64 = here + i
+            let byte: u8 = data[p + i]
+            if (op & bit) != 0 {
+                if (depth + 1) * 5 > stack.len {
+                    err = ERR_DEEP
+                    st[7] = pos
+                    break
+                }
+                if depth == 0 {
+                    if pos - saved >= SAVE_EVERY && (nlog + 1) * 2 <= log.len {
+                        log[nlog * 2] = pos
+                        log[nlog * 2 + 1] = count
+                        nlog += 1
+                        saved = pos
+                    }
+                    count += 1
+                }
+                let f: u64 = depth * 5
+                stack[f] = pos
+                stack[f + 1] = count
+                stack[f + 2] = saved
+                stack[f + 3] = nlog
+                stack[f + 4] = byte.to_u64()
+                depth += 1
+                if depth > maxd { maxd = depth }
+                count = 0
+                saved = pos
+            } else {
+                // '{' + 2 == '}' and '[' + 2 == ']'
+                if depth == 0 || stack[(depth - 1) * 5 + 4] + 2 != byte.to_u64() {
+                    err = ERR_CLOSE
+                    st[7] = pos
+                    break
+                }
+                let f: u64 = (depth - 1) * 5
+                let open: u64 = stack[f]
+                if pos - open >= BIG && (nbig + 1) * 5 <= big.len {
+                    let r: u64 = nbig * 5
+                    big[r] = open
+                    big[r + 1] = pos + 1
+                    big[r + 2] = count
+                    big[r + 3] = depth | (stack[f + 3] << 16)
+                    big[r + 4] = nlog
+                    nbig += 1
+                } else {
+                    nlog = stack[f + 3]
+                }
+                depth -= 1
+                count = stack[f + 1]
+                saved = stack[f + 2]
+            }
+            m = m ^ bit
+            todo = ~((bit << 1) - 1)
+        }
+        p += 64
+    }
+    st[0] = instr
+    st[1] = esc
+    st[2] = depth
+    st[3] = containers
+    st[4] = maxd
+    st[5] = nlog
+    st[6] = nbig
+    st[8] = count
+    st[9] = saved
+    st[10] = run
+    err
+}
+
+@inline(always)
+priv fn lower(c: u8) -> u8 { if c >= 65u8 && c <= 90u8 { c | 32u8 } else { c } }
+
+/// Finds `needle` in `data`, comparing the first and last byte 16 places at a time.
+/// With `fold` the needle must already be lower case. Writes positions while `hits` has room;
+/// returns how many there were.
+@overflow(wrap)
+@export("og_find")
+pub fn og_find(data: [u8], needle: [u8], fold: u32, base: u64, mut hits: [u64], room_from: u64) -> u64 {
+    let n: u64 = needle.len
+    if n == 0 || data.len < n { return 0 }
+    let first: u8 = needle[0]
+    let last: u8 = needle[n - 1]
+    let v1 = std.simd.u8x16.splat(first)
+    let v2 = std.simd.u8x16.splat(last)
+    let is_az1: bool = first >= 97u8 && first <= 122u8
+    let is_az2: bool = last >= 97u8 && last <= 122u8
+    let f1 = std.simd.u8x16.splat(if fold != 0 && is_az1 { 32u8 } else { 0u8 })
+    let f2 = std.simd.u8x16.splat(if fold != 0 && is_az2 { 32u8 } else { 0u8 })
+    let end: u64 = data.len - n + 1
+    let found: u64 = 0
+    let p: u64 = 0
+    while p < end {
+        let m: u32 = 0
+        if p + n + 15 <= data.len {
+            let a = std.simd.u8x16.load(data, p) | f1
+            let b = std.simd.u8x16.load(data, p + n - 1) | f2
+            m = ((a == v1) & (b == v2)).bitmask()
+        } else {
+            m = if end - p >= 16 { 0xffffu32 } else { (1u32 << (end - p).to_u32()) - 1u32 }
+        }
+        while m != 0 {
+            let at: u64 = p + m.trailing_zeros().to_u64()
+            m = m & (m - 1u32)
+            let k: u64 = 0
+            if fold != 0 {
+                while k < n && lower(data[at + k]) == needle[k] { k += 1 }
+            } else {
+                while k < n && data[at + k] == needle[k] { k += 1 }
+            }
+            if k == n {
+                if room_from + found < hits.len { hits[room_from + found] = base + at }
+                found += 1
+            }
+        }
+        p += 16
+    }
+    found
+}
+
+/// A cdylib keeps only what its root reaches.
+@export("og_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 1 {
+        let d: [u8; 1] = [0u8]
+        let s: [u64; 16] = [0u64; 16]
+        let x: [u64; 5] = [0u64; 5]
+        let y: [u64; 5] = [0u64; 5]
+        let z: [u64; 5] = [0u64; 5]
+        let _ = og_index(d, 0u64, mut s, mut x, mut y, mut z)
+        let _ = og_find(d, d, 0u32, 0u64, mut x, 0u64)
+    }
+    flag
+}

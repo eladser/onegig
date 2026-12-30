@@ -1,0 +1,7 @@
+Package {
+    name: "onegig"
+    entry: "onegig.root"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["og_*"] }
+}

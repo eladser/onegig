@@ -1,0 +1,69 @@
+<!doctype html>
+<!-- Copyright (C) 2026 Elad Sertshuk. AGPL-3.0, source and license: https://github.com/eladser/onegig -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>onegig: open a 1 GB JSON file in a browser tab</title>
+<meta name="description" content="See what makes a huge JSON file so big, then browse and search it. The file is read in your browser and stays on your computer.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'">
+<link rel="icon" href="icon.svg">
+<link rel="preload" as="font" type="font/woff2" href="fonts/ibm-plex-sans-latin.woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<body data-view="start">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="l0" viewBox="0 0 58 64" preserveAspectRatio="none"><path fill="#0f5c4d" fill-rule="evenodd" d="M0 0h58v64H0zM25 16v32h8V16z"/></symbol><symbol id="l1" viewBox="0 0 54 64" preserveAspectRatio="none"><path fill="#d93a1e" fill-rule="evenodd" d="M0 0h54v64H31V20h-8v44H0z"/></symbol><symbol id="l2" viewBox="0 0 50 64" preserveAspectRatio="none"><path fill="#f5b82e" fill-rule="evenodd" d="M0 0h50v40H22v8h28v16H0zM22 16v10h8V16z"/></symbol><symbol id="l3" viewBox="0 0 58 64" preserveAspectRatio="none"><path fill="#2a4bb0" fill-rule="evenodd" d="M0 0h58v64H0V52h36v-6H0zM22 14v18h12V14z"/></symbol><symbol id="l4" viewBox="0 0 22 64" preserveAspectRatio="none"><path fill="#f3a6b4" fill-rule="evenodd" d="M0 18h22v46H0zM0 0h22v14H0z"/></symbol><symbol id="l5" viewBox="0 0 58 64" preserveAspectRatio="none"><path fill="#8fc4e8" fill-rule="evenodd" d="M0 0h58v64H0V52h36v-6H0zM22 14v18h12V14z"/></symbol></svg>
+<header>
+  <h1 aria-label="onegig"><span class="word"><svg viewBox="0 0 58 64" preserveAspectRatio="none" style="flex:58" aria-hidden="true"><use href="#l0"/></svg><svg viewBox="0 0 54 64" preserveAspectRatio="none" style="flex:54" aria-hidden="true"><use href="#l1"/></svg><svg viewBox="0 0 50 64" preserveAspectRatio="none" style="flex:50" aria-hidden="true"><use href="#l2"/></svg><svg viewBox="0 0 58 64" preserveAspectRatio="none" style="flex:58" aria-hidden="true"><use href="#l3"/></svg><svg viewBox="0 0 22 64" preserveAspectRatio="none" style="flex:22" aria-hidden="true"><use href="#l4"/></svg><svg viewBox="0 0 58 64" preserveAspectRatio="none" style="flex:58" aria-hidden="true"><use href="#l5"/></svg></span></h1>
+  <p id="facts"></p>
+  <div id="tabs" role="group" aria-label="View" hidden>
+    <button type="button" data-to="map" aria-pressed="true">Size map</button>
+    <button type="button" data-to="browse" aria-pressed="false">Browse</button>
+  </div>
+  <form id="search" role="search" hidden>
+    <input id="q" type="search" placeholder="Search" aria-label="Search the whole file" aria-keyshortcuts="/" autocomplete="off" spellcheck="false" maxlength="1000">
+    <output id="count"></output>
+    <button id="case" type="button" aria-pressed="false" title="Match case">Aa</button>
+    <button id="prev" type="button" title="Previous (Shift+Enter)" aria-label="Previous match"><svg viewBox="0 0 16 16"><path d="M3 10.5 8 5.5l5 5"/></svg></button>
+    <button id="next" type="button" title="Next (Enter)" aria-label="Next match"><svg viewBox="0 0 16 16"><path d="m3 5.5 5 5 5-5"/></svg></button>
+  </form>
+  <button id="pick" type="button" hidden>Open</button>
+</header>
+<p id="note" role="status" hidden><span></span> <button id="there" type="button" hidden>Show me</button> <button id="hush" type="button">Dismiss</button></p>
+
+<main id="start">
+  <div>
+    <h2>Open a 1 GB JSON file in a browser tab</h2>
+    <p>See what makes it so big, then browse and search it. Drop a file anywhere on this page.</p>
+    <p class="act"><button id="pick2" type="button" class="main">Choose a file</button> <button id="try" type="button">Try a 200 MB sample</button></p>
+  </div>
+  <dl>
+    <dt>Speed</dt><dd>1 GB opens in under two seconds on a fast PC</dd>
+    <dt>Privacy</dt><dd>Your file is read inside this tab and stays on your computer</dd>
+    <dt>Files</dt><dd>.json, .jsonl, .ndjson, .geojson, .har</dd>
+    <dt>Made with</dt><dd><a href="https://github.com/anomalyco/blood">Blood</a>, compiled to WebAssembly. <a href="https://github.com/eladser/onegig">Source</a></dd>
+  </dl>
+</main>
+
+<main id="load" hidden><p><b id="pct">0%</b><span id="what"></span></p></main>
+<div id="poster" aria-hidden="true"><span class="word track"><svg viewBox="0 0 58 64" preserveAspectRatio="none" style="flex:58" aria-hidden="true"><use href="#l0"/></svg><svg viewBox="0 0 54 64" preserveAspectRatio="none" style="flex:54" aria-hidden="true"><use href="#l1"/></svg><svg viewBox="0 0 50 64" preserveAspectRatio="none" style="flex:50" aria-hidden="true"><use href="#l2"/></svg><svg viewBox="0 0 58 64" preserveAspectRatio="none" style="flex:58" aria-hidden="true"><use href="#l3"/></svg><svg viewBox="0 0 22 64" preserveAspectRatio="none" style="flex:22" aria-hidden="true"><use href="#l4"/></svg><svg viewBox="0 0 58 64" preserveAspectRatio="none" style="flex:58" aria-hidden="true"><use href="#l5"/></svg></span><span class="word fill"><svg viewBox="0 0 58 64" preserveAspectRatio="none" style="flex:58" aria-hidden="true"><use href="#l0"/></svg><svg viewBox="0 0 54 64" preserveAspectRatio="none" style="flex:54" aria-hidden="true"><use href="#l1"/></svg><svg viewBox="0 0 50 64" preserveAspectRatio="none" style="flex:50" aria-hidden="true"><use href="#l2"/></svg><svg viewBox="0 0 58 64" preserveAspectRatio="none" style="flex:58" aria-hidden="true"><use href="#l3"/></svg><svg viewBox="0 0 22 64" preserveAspectRatio="none" style="flex:22" aria-hidden="true"><use href="#l4"/></svg><svg viewBox="0 0 58 64" preserveAspectRatio="none" style="flex:58" aria-hidden="true"><use href="#l5"/></svg></span></div>
+
+<main id="mapv" hidden>
+  <div class="left"><nav id="crumbs" aria-label="Zoom" hidden></nav><div id="map" role="group" aria-label="Size map"></div></div>
+  <aside id="side" aria-live="polite"></aside>
+</main>
+
+<main id="browse" hidden>
+  <nav id="lists" aria-label="Lists in this file"></nav>
+  <section class="pane" id="tpane"><div id="table" role="grid" tabindex="0"><div class="head" role="row"></div><div class="body"></div></div></section>
+  <section class="pane" id="opane"><div id="all" role="tree" tabindex="0" aria-label="Whole file"><div class="body"></div></div></section>
+  <aside id="detail" aria-label="Selected">
+    <button id="back" type="button">Back to the list</button>
+    <div id="dhead"><h2 id="dpath"></h2><p id="dsize"></p></div>
+    <div class="pane" id="rpane"><div id="rec" role="tree" tabindex="0" aria-label="Record"><div class="body"></div></div></div>
+    <pre id="full" tabindex="0" hidden></pre>
+    <p class="act"><button id="copyv" type="button" class="main">Copy record</button> <button id="copyp" type="button">Copy path</button></p>
+  </aside>
+</main>
+<input id="file" type="file" accept=".json,.jsonl,.ndjson,.geojson,.har,.txt,.log,application/json" hidden>
+<script type="module" src="app.js"></script>
+</body>
+</html>
