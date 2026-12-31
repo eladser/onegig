@@ -2,6 +2,8 @@
 
 **[onegig.eladser.dev](https://onegig.eladser.dev)**
 
+[![HOL Blood scan](https://img.shields.io/endpoint?url=https%3A%2F%2Fhol.org%2Fapi%2Fregistry%2Fbadges%2Fblood%2Fawesome-onegig)](https://hol.org/registry/blood-lang/awesome-onegig/trust)
+
 Open a 1 GB JSON file in a browser tab. See what makes it so big, then browse and search it.
 
 ![Opening a 984 MB file, reading its size map, browsing orders and searching](docs/onegig.gif)
